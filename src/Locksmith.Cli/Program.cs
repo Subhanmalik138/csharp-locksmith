@@ -127,7 +127,7 @@ public static class Program
             return 1;
         }
 
-        var lease = JsonSerializer.Deserialize<ServerHost.LeaseDto>(body, JsonOptions)!;
+        var lease = JsonSerializer.Deserialize<LockApi.LeaseDto>(body, JsonOptions)!;
         Console.WriteLine($"Acquired '{lease.Name}' — token {lease.Token}, holder '{lease.Holder}', expires {lease.ExpiresAtUtc:O}");
         return 0;
     }
@@ -196,7 +196,7 @@ public static class Program
             return 1;
         }
 
-        var lease = JsonSerializer.Deserialize<ServerHost.LeaseDto>(body, JsonOptions)!;
+        var lease = JsonSerializer.Deserialize<LockApi.LeaseDto>(body, JsonOptions)!;
         Console.WriteLine($"Renewed '{lease.Name}' — token {lease.Token}, now expires {lease.ExpiresAtUtc:O}");
         return 0;
     }
@@ -240,7 +240,7 @@ public static class Program
             return 1;
         }
 
-        var lease = JsonSerializer.Deserialize<ServerHost.LeaseDto>(
+        var lease = JsonSerializer.Deserialize<LockApi.LeaseDto>(
             await acquire.Content.ReadAsStringAsync(), JsonOptions)!;
 
         var child = new Process
@@ -307,7 +307,7 @@ public static class Program
     {
         var opts = ParseOptions(args);
         using var client = CreateClient(opts);
-        var leases = await client.GetFromJsonAsync<List<ServerHost.LeaseDto>>("/locks", JsonOptions);
+        var leases = await client.GetFromJsonAsync<List<LockApi.LeaseDto>>("/locks", JsonOptions);
         if (leases is null || leases.Count == 0)
         {
             Console.WriteLine("No locks held.");
@@ -345,7 +345,7 @@ public static class Program
             return 1;
         }
 
-        var lease = JsonSerializer.Deserialize<ServerHost.LeaseDto>(
+        var lease = JsonSerializer.Deserialize<LockApi.LeaseDto>(
             await response.Content.ReadAsStringAsync(), JsonOptions)!;
         Console.WriteLine($"'{lease.Name}' held by '{lease.Holder}' — token {lease.Token}, expires {lease.ExpiresAtUtc:O}");
         return 0;

@@ -187,16 +187,18 @@ public sealed class LockManager : IDisposable
                 return new ReleaseResult(ReleaseStatus.NotHeld, $"Lock '{name}' is not held.");
             }
 
-            if (!string.Equals(state.Current.HolderId, holderId, StringComparison.Ordinal))
-            {
-                return new ReleaseResult(ReleaseStatus.WrongHolder,
-                    $"Lock '{name}' is held by '{state.Current.HolderId}', not '{holderId}'.");
-            }
-
+            // The token is checked before the holder: a previous holder
+            // carrying a superseded token is stale, not merely "wrong".
             if (state.Current.FencingToken != fencingToken)
             {
                 return new ReleaseResult(ReleaseStatus.StaleToken,
                     $"Token {fencingToken} is stale; the current token for '{name}' is {state.Current.FencingToken}.");
+            }
+
+            if (!string.Equals(state.Current.HolderId, holderId, StringComparison.Ordinal))
+            {
+                return new ReleaseResult(ReleaseStatus.WrongHolder,
+                    $"Lock '{name}' is held by '{state.Current.HolderId}', not '{holderId}'.");
             }
 
             state.Current = null;
@@ -226,16 +228,17 @@ public sealed class LockManager : IDisposable
                 return new RenewResult(RenewStatus.NotHeld, null, $"Lock '{name}' is not held.");
             }
 
-            if (!string.Equals(state.Current.HolderId, holderId, StringComparison.Ordinal))
-            {
-                return new RenewResult(RenewStatus.WrongHolder, null,
-                    $"Lock '{name}' is held by '{state.Current.HolderId}', not '{holderId}'.");
-            }
-
+            // Token first: a previous holder with a superseded token is stale.
             if (state.Current.FencingToken != fencingToken)
             {
                 return new RenewResult(RenewStatus.StaleToken, null,
                     $"Token {fencingToken} is stale; the current token for '{name}' is {state.Current.FencingToken}.");
+            }
+
+            if (!string.Equals(state.Current.HolderId, holderId, StringComparison.Ordinal))
+            {
+                return new RenewResult(RenewStatus.WrongHolder, null,
+                    $"Lock '{name}' is held by '{state.Current.HolderId}', not '{holderId}'.");
             }
 
             var renewed = state.Current with { ExpiresAtUtc = now + ttl };

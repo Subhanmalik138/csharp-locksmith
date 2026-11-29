@@ -3,8 +3,10 @@ using Locksmith.Core;
 namespace Locksmith.Server;
 
 /// <summary>
-/// The HTTP API for <see cref="LockManager"/>, built on Kestrel minimal APIs.
-/// Binds to loopback by default; use --bind 0.0.0.0 to expose it.
+/// The HTTP transport for <see cref="LockManager"/>, built on Kestrel minimal
+/// APIs. All decisions live in <see cref="LockApi"/> (unit-testable without
+/// a socket); this class only maps results onto HTTP responses and owns the
+/// process lifecycle: journal recovery, periodic checkpoints, graceful stop.
 ///
 /// Endpoints:
 ///   GET  /health                    — liveness + lock count
@@ -16,15 +18,6 @@ namespace Locksmith.Server;
 /// </summary>
 public static class ServerHost
 {
-    public sealed record AcquireRequest(string Holder, double TtlSeconds, double? WaitSeconds = null);
-    public sealed record ReleaseRequest(string Holder, long Token);
-    public sealed record RenewRequest(string Holder, long Token, double TtlSeconds);
-    public sealed record LeaseDto(string Name, string Holder, long Token, DateTimeOffset AcquiredAtUtc, DateTimeOffset ExpiresAtUtc);
-    public sealed record ErrorDto(string Error);
-
-    public static LeaseDto ToDto(Lease lease) => new(
-        lease.Name, lease.HolderId, lease.FencingToken, lease.AcquiredAtUtc, lease.ExpiresAtUtc);
-
     /// <summary>Builds the app around an existing manager (used by tests and by RunAsync).</summary>
     public static WebApplication CreateApp(LockManager manager, string bindAddress, int port)
     {
@@ -32,92 +25,26 @@ public static class ServerHost
         builder.WebHost.UseUrls($"http://{bindAddress}:{port}");
         var app = builder.Build();
 
-        app.MapGet("/health", () => Results.Json(new
-        {
-            status = "ok",
-            locks = manager.LockCount,
-            timeUtc = DateTimeOffset.UtcNow
-        }));
-
-        app.MapGet("/locks", () => Results.Json(
-            manager.ListLocks().Select(l => new LeaseDto(
-                l.Name, l.HolderId, l.FencingToken, l.AcquiredAtUtc, l.ExpiresAtUtc))));
-
-        app.MapGet("/locks/{name}", (string name) =>
-        {
-            var info = manager.GetStatus(name);
-            return info is null
-                ? Results.NotFound(new ErrorDto($"Lock '{name}' is not held."))
-                : Results.Json(new LeaseDto(info.Name, info.HolderId, info.FencingToken,
-                    info.AcquiredAtUtc, info.ExpiresAtUtc));
-        });
-
-        app.MapPost("/locks/{name}/acquire", async (string name, AcquireRequest req) =>
-        {
-            if (req.TtlSeconds is < 1 or > 86_400)
-            {
-                return Results.BadRequest(new ErrorDto("ttlSeconds must be between 1 and 86400."));
-            }
-
-            var ttl = TimeSpan.FromSeconds(req.TtlSeconds);
-            AcquireResult result;
-            if (req.WaitSeconds is > 0)
-            {
-                result = await manager.AcquireAsync(name, req.Holder, ttl,
-                    TimeSpan.FromSeconds(req.WaitSeconds.Value));
-            }
-            else
-            {
-                result = manager.TryAcquire(name, req.Holder, ttl);
-            }
-
-            return result.Status switch
-            {
-                AcquireStatus.Granted => Results.Json(ToDto(result.Lease!)),
-                AcquireStatus.Held => Results.Conflict(new
-                {
-                    error = result.Message,
-                    holder = result.CurrentHolderId,
-                    expiresAtUtc = result.CurrentExpiresAtUtc
-                }),
-                AcquireStatus.TimedOut => Results.StatusCode(StatusCodes.Status408RequestTimeout),
-                _ => Results.BadRequest(new ErrorDto(result.Message ?? "Invalid acquire request."))
-            };
-        });
-
-        app.MapPost("/locks/{name}/release", (string name, ReleaseRequest req) =>
-        {
-            var result = manager.Release(name, req.Holder, req.Token);
-            return result.Status switch
-            {
-                ReleaseStatus.Released => Results.Json(new { released = true }),
-                ReleaseStatus.NotHeld => Results.NotFound(new ErrorDto(result.Message ?? "Not held.")),
-                ReleaseStatus.WrongHolder => Results.Conflict(new ErrorDto(result.Message ?? "Wrong holder.")),
-                ReleaseStatus.StaleToken => Results.Conflict(new ErrorDto(result.Message ?? "Stale token.")),
-                _ => Results.BadRequest(new ErrorDto(result.Message ?? "Invalid release request."))
-            };
-        });
-
-        app.MapPost("/locks/{name}/renew", (string name, RenewRequest req) =>
-        {
-            if (req.TtlSeconds is < 1 or > 86_400)
-            {
-                return Results.BadRequest(new ErrorDto("ttlSeconds must be between 1 and 86400."));
-            }
-
-            var result = manager.Renew(name, req.Holder, req.Token, TimeSpan.FromSeconds(req.TtlSeconds));
-            return result.Status switch
-            {
-                RenewStatus.Renewed => Results.Json(ToDto(result.Lease!)),
-                RenewStatus.NotHeld => Results.NotFound(new ErrorDto(result.Message ?? "Not held.")),
-                RenewStatus.WrongHolder => Results.Conflict(new ErrorDto(result.Message ?? "Wrong holder.")),
-                RenewStatus.StaleToken => Results.Conflict(new ErrorDto(result.Message ?? "Stale token.")),
-                _ => Results.BadRequest(new ErrorDto(result.Message ?? "Invalid renew request."))
-            };
-        });
+        app.MapGet("/health", () => ToIResult(LockApi.Health(manager)));
+        app.MapGet("/locks", () => ToIResult(LockApi.List(manager)));
+        app.MapGet("/locks/{name}", (string name) => ToIResult(LockApi.Get(manager, name)));
+        app.MapPost("/locks/{name}/acquire",
+            async (string name, LockApi.AcquireRequest req) =>
+                ToIResult(await LockApi.AcquireAsync(manager, name, req)));
+        app.MapPost("/locks/{name}/release",
+            (string name, LockApi.ReleaseRequest req) =>
+                ToIResult(LockApi.Release(manager, name, req)));
+        app.MapPost("/locks/{name}/renew",
+            (string name, LockApi.RenewRequest req) =>
+                ToIResult(LockApi.Renew(manager, name, req)));
 
         return app;
     }
+
+    private static IResult ToIResult(LockApi.Result result) =>
+        result.Body is null
+            ? Results.StatusCode(result.StatusCode)
+            : Results.Json(result.Body, statusCode: result.StatusCode);
 
     /// <summary>
     /// Parses CLI args (--port, --data, --bind), recovers the lock table from
