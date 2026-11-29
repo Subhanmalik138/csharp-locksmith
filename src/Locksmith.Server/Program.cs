@@ -1,2 +1,4 @@
-// Placeholder entry point — replaced in the HTTP API stage.
-Console.WriteLine("Locksmith server — see ServerHost.");
+using Locksmith.Server;
+
+// `locksmith serve` and the standalone server binary share this host.
+return await ServerHost.RunAsync(args);
